@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Jaga Warung Madura Barokah</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #1a120b; color: #f3e7c9;
+    font-family: "Trebuchet MS", Verdana, sans-serif; user-select: none;
+    display: flex; align-items: flex-start; justify-content: center; padding: 16px 0;
+  }
+  #game { width: 960px; max-width: 100%; }
+  #hud { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .box {
+    background: #2b1c10; border: 2px solid #7a5230; border-radius: 6px;
+    padding: 4px 10px; font-size: 13px; display: flex; align-items: center; gap: 6px;
+  }
+  .box b { color: #ffd166; font-size: 15px; }
+  .lbl { color: #c9b38a; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .meter { width: 90px; height: 10px; background: #000; border: 1px solid #555; border-radius: 4px; overflow: hidden; }
+  .fill { height: 100%; width: 100%; transition: width .2s; }
+  .green { background: #4caf50; } .red { background: #e53935; }
+  #stage { position: relative; }
+  canvas { width: 100%; height: auto; display: block; border: 3px solid #5a3b1e; border-radius: 6px; }
+  #overlay {
+    position: absolute; inset: 0; background: rgba(0,0,0,.6);
+    display: none; align-items: center; justify-content: center;
+  }
+  #overlay.show { display: flex; }
+  .panel {
+    background: #2b1c10; border: 3px solid #d9a441; border-radius: 10px;
+    padding: 16px 20px; width: 640px; max-width: 94%; max-height: 92%; overflow: auto;
+    box-shadow: 0 8px 24px #000;
+  }
+  .panel h2 { margin: 0 0 8px; color: #ffd166; font-size: 21px; }
+  .panel p { line-height: 1.45; margin: 6px 0; font-size: 14px; }
+  .btn {
+    display: block; width: 100%; margin: 6px 0; padding: 9px 12px; background: #7a4a1f;
+    color: #fff3d6; border: 2px solid #b07a37; border-radius: 6px; font: inherit; font-size: 14px;
+    cursor: pointer; text-align: left;
+  }
+  .btn:hover:not(:disabled) { background: #9a5f27; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .hint { font-size: 12px; color: #c9b38a; }
+  #bottom { display: flex; gap: 8px; margin-top: 8px; }
+  #bottom .box { flex-direction: column; align-items: stretch; flex: 1; font-size: 12px; }
+  #bottom h3 { margin: 0 0 4px; font-size: 13px; color: #ffd166; }
+  .row { display: flex; gap: 8px; justify-content: space-between; }
+  #log div { padding: 1px 0; border-bottom: 1px dashed #4a3320; }
+  #controls { margin-top: 8px; font-size: 12px; color: #c9b38a; text-align: center; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div id="game">
+  <div id="hud">
+    <div class="box"><span class="lbl">Jam</span><b id="clock">06:00</b><span id="shift"></span></div>
+    <div class="box"><span class="lbl">Hari</span><b id="day">1</b></div>
+    <div class="box"><span class="lbl">Uang</span><b id="money">Rp0</b></div>
+    <div class="box"><span class="lbl">Rep</span><b id="rep"></b></div>
+    <div class="box"><span class="lbl">Energi</span><div class="meter"><div id="enBar" class="fill green"></div></div></div>
+    <div class="box"><span class="lbl">Takut</span><div class="meter"><div id="fearBar" class="fill red" style="width:0%"></div></div></div>
+    <div class="box"><span class="lbl">Level</span><b id="lvl">1</b><span id="xp"></span></div>
+    <div class="box"><span id="status"></span></div>
+  </div>
+  <div id="stage">
+    <canvas id="c" width="960" height="540"></canvas>
+    <div id="overlay">
+      <div class="panel">
+        <h2 id="ptitle"></h2>
+        <div id="pbody"></div>
+        <div id="pbtns"></div>
+      </div>
+    </div>
+  </div>
+  <div id="bottom">
+    <div class="box"><h3>Stok Warung</h3><div id="stock"></div></div>
+    <div class="box"><h3>Kejadian</h3><div id="log"></div></div>
+  </div>
+  <div id="controls">
+    WASD / panah: jalan &nbsp;•&nbsp; SPACE: layani pembeli di depan kasir &nbsp;•&nbsp; E: tangkap maling gas<br>
+    Z: tidur di bale &nbsp;•&nbsp; B: belanja stok &nbsp;•&nbsp; U: upgrade warung &nbsp;•&nbsp; angka 1-9: pilih di dialog
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   Jaga Warung Madura Barokah
+   ============================================================ */
+const W = 960, H = 540;
+const RATE = 1.5;                       // menit game per detik nyata
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+const rnd = (a = 0, b = 1) => a + Math.random() * (b - a);
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const fmt = n => 'Rp' + Math.round(n).toLocaleString('id-ID');
+const pad = n => String(n).padStart(2, '0');
+
+const ITEMS = {
+  rokok:  { name: 'Rokok',          sell: 25000, cost: 22000, batch: 5,  color: '#b22222' },
+  kopi:   { name: 'Kopi sachet',    sell: 2000,  cost: 1200,  batch: 10, color: '#6f4e37' },
+  mie:    { name: 'Indomie goreng', sell: 4000,  cost: 2800,  batch: 10, color: '#f4c542' },
+  aqua:   { name: 'Air mineral',    sell: 4000,  cost: 3000,  batch: 5,  color: '#4aa3df' },
+  permen: { name: 'Permen',         sell: 500,   cost: 250,   batch: 10, color: '#ff69b4' },
+  lpg:    { name: 'Gas LPG 3kg',    sell: 22000, cost: 18000, batch: 1,  color: '#2e8b57' },
+};
+const ITEM_KEYS = Object.keys(ITEMS);
+const SHORT = { rokok: 'Rokok', kopi: 'Kopi', mie: 'Mie', aqua: 'Aqua', permen: 'Permen', lpg: 'LPG' };
+
+const UPG = {
+  senter:   { name: 'Senter LED',            cost: 60000,  desc: 'Listrik padam tidak menghentikan pelayanan.' },
+  pentungan:{ name: 'Pentungan kayu jati',   cost: 40000,  desc: 'Radius tangkap maling +25px, lawan preman lebih mudah.' },
+  gembok:   { name: 'Gembok rantai tabung',  cost: 80000,  desc: 'Maling gas tidak bisa mengambil tabung.' },
+  kulkas:   { name: 'Kulkas dua pintu',      cost: 150000, desc: 'Kapasitas stok jadi 60 per barang.' },
+  kemenyan: { name: 'Kemenyan & dupa (5x)',  cost: 25000,  desc: 'Dipakai mengusir hantu.', repeat: true },
+};
+
+const SLOTS = [[490, 262], [420, 300], [560, 300], [355, 335], [625, 335]]; // antrean di depan kasir
+const LAMPS = [[250, 100], [700, 100], [160, 300], [820, 330]];
+const OBST = [[30, 30, 300, 120], [790, 30, 110, 160], [340, 165, 300, 60], [790, 440, 140, 90]];
+const NAMES = ['Bu Siti', 'Pak Hasan', 'Mas Dimas', 'Bu Rahayu', 'Cak Man', 'Pak Joko', 'Mbak Ayu', 'Pak Sahrul', 'Bu Mini', 'Mas Iwan'];
+const SHIRTS = ['#c0392b', '#2980b9', '#27ae60', '#8e44ad', '#f39c12', '#34495e', '#16a085'];
+const SKINS = ['#f1c27d', '#c68642', '#8d5524', '#e0ac69'];
+const FLAVOR = [
+  'Jangkrik bersahutan di luar warung.',
+  'Radio tua di pojok memutar lagu-lagu Madura.',
+  'Ada kucing lewat, ikan asin di etalase aman dulu.',
+  'Angin malam masuk lewat celah pintu.',
+  'Kamu menguap panjang. Semangat, Cak!',
+  'Sandal jepit tetangga lewat di depan warung.',
+];
+
+/* Karakter pembeli bermasalah */
+const ARCH = {
+  nawar: { title: 'Ibu Nawar', text: 'Aduh, mahal amat! Kurangin dong, Mas!', opts: [
+    { label: 'Kasih diskon 10% biar damai', run: c => sellCust(c, 0.1) },
+    { label: 'Tahan harga, jelaskan pelan-pelan', run: c => sellCust(c, 0, false, [], rnd() < 0.5 ? 1 : -1) },
+    { label: 'Suruh cari warung lain', run: c => leave(c, -2, 'Ibu itu ngedumel lalu pergi.') },
+  ]},
+  mabuk: { title: 'Bapak Mabuk', text: 'Hik! Rokok dulu, uangnya nyusul! Jangan pelit, Bos!', opts: [
+    { label: 'Tolak tegas', run: c => {
+        leave(c, 0, 'Bapak itu pergi sambil maki-maki.');
+        if (rnd() < 0.35) { addMoney(-15000); addRep(-2); incident(false, 'Bapak mabuk ngamuk, etalase kena tendang. Rugi Rp15.000.'); }
+        else incident(true, 'Bapak mabuk akhirnya pergi tanpa ribut.');
+    }},
+    { label: 'Kasih, tapi bayar dulu', run: c => sellCust(c, 0) },
+    { label: 'Kasih utang (dicatat di buku)', run: c => sellCust(c, 0, true) },
+  ]},
+  remaja: { title: 'Remaja Iseng', text: 'Mas, aqua sama permen gratisin dong, kan tetangga!', opts: [
+    { label: 'Gratiskan permen saja', run: c => sellCust(c, 0, false, ['permen']) },
+    { label: 'Tolak dengan halus', run: c => leave(c, 0, 'Remaja itu nyengir lalu pergi.') },
+    { label: 'Ceramahi panjang lebar', run: c => leave(c, -1, 'Remaja itu kesal dengar ceramahmu.') },
+  ]},
+  marah: { title: 'Pembeli Marah', text: 'Kemarin 3.500, sekarang 5.000?! Ini warung apa rampok!', opts: [
+    { label: 'Jelaskan harga pasar lagi naik', run: c => sellCust(c, 0, false, [], rnd() < 0.5 ? 1 : -1) },
+    { label: 'Turunkan harga 8%', run: c => sellCust(c, 0.08, false, [], 1) },
+    { label: 'Usir dia dari warung', run: c => leave(c, -1, 'Pembeli itu membanting pintu.') },
+  ]},
+  preman: { title: 'Preman Kampung', text: 'Malam, Bos. Kawasan sini ada uang keamanan. Mana setorannya?', opts: [
+    { label: 'Bayar Rp20.000', run: c => { addMoney(-20000); leave(c, 0, 'Preman pergi sambil nyengir.'); } },
+    { label: 'Nego, tawar Rp10.000', run: c => {
+        if (rnd() < 0.5) { addMoney(-10000); leave(c, 0, 'Preman setuju Rp10.000.'); }
+        else { addMoney(-20000); leave(c, -1, 'Preman tetap minta Rp20.000!'); }
+    }},
+    { label: 'Lawan!', run: c => {
+        if (rnd() < (S.upg.pentungan ? 0.6 : 0.25)) { incident(true, 'Preman kabur ketakutan. Warga bertepuk tangan!'); addRep(2); leave(c, 0, ''); }
+        else { addMoney(-30000); incident(false, 'Preman ngamuk, kaca etalase pecah. Rugi Rp30.000.'); addRep(-3); leave(c, 0, ''); }
+    }},
+  ]},
+};
+const ARCH_POOL = ['nawar', 'nawar', 'nawar', 'mabuk', 'mabuk', 'remaja', 'marah', 'marah'];
+
+/* ---------- State ---------- */
+const S = {
+  min: 360, day: 1, money: 50000, rep: 50, energy: 100, maxEnergy: 100, fear: 0, xp: 0, level: 1,
+  stock: { rokok: 10, kopi: 15, mie: 15, aqua: 10, permen: 20, lpg: 3 },
+  cap: 30, dayRev: 0, sh: { rev: 0, served: 0, ok: 0, fail: 0 },
+  upg: {}, kemenyan: 0, piutang: [],
+  rain: false, rainT: 50, blackout: 0, blackT: 120,
+  sleeping: false, jonoT: 10,
+  px: 480, py: 130,
+  cust: [], thief: null, ghost: null,
+  spawnT: 4, thiefT: 30, ghostT: 40, panT: 150, flavT: 20,
+  mode: 'play', menu: false, btns: [], reports: [], logs: [], logDirty: true,
+};
+let uid = 0, T = 0, hudT = 0;
+const keys = {};
+
+/* ---------- Waktu & laporan ---------- */
+function isNight() { const h = S.min / 60; return h >= 22 || h < 5; }
+function shiftName() { const h = S.min / 60; if (h >= 6 && h < 14) return 'Shift Pagi'; if (h >= 14 && h < 22) return 'Shift Sore'; return 'Shift Malam'; }
+function clockStr() { const m = Math.floor(S.min); return pad(Math.floor(m / 60)) + ':' + pad(m % 60); }
+function darkness() {
+  const h = S.min / 60;
+  if (h >= 19 || h < 5) return 0.6;
+  if (h >= 17 && h < 19) return (h - 17) / 2 * 0.6;
+  if (h >= 5 && h < 6) return (6 - h) * 0.6;
+  return 0;
+}
+function advance(dm) {
+  const A = S.min, B = A + dm;
+  S.min = B % 1440;
+  for (const x of [360, 840, 1320]) {
+    if ((A < x && B >= x) || (A < x + 1440 && B >= x + 1440)) {
+      S.reports.push(x === 360 ? { type: 'juragan' } : { type: 'shift', name: x === 840 ? 'Shift Pagi' : 'Shift Sore' });
+    }
+  }
+}
+
+/* ---------- Util ekonomi ---------- */
+function log(msg) { S.logs.unshift(clockStr() + '  ' + msg); S.logs.length = Math.min(S.logs.length, 30); S.logDirty = true; }
+function addMoney(n) { S.money = Math.max(0, S.money + n); }
+function addRep(n) { S.rep = clamp(S.rep + n, 0, 100); }
+function addXp(n) {
+  S.xp += n;
+  while (S.xp >= S.level * 100) {
+    S.xp -= S.level * 100; S.level++; S.maxEnergy += 10; S.energy = S.maxEnergy;
+    log('Naik level ' + S.level + '! Energi maksimal bertambah.');
+  }
+}
+function incident(ok, msg) {
+  if (ok) { S.sh.ok++; addXp(20); } else S.sh.fail++;
+  log(msg);
+}
+function fear(n, msg) {
+  S.fear = clamp(S.fear + n, 0, 100);
+  if (msg) log(msg);
+  if (S.fear >= 100) knockOut('Pingsan ketakutan', 'Kamu pingsan karena takut. Saat bangun, ternyata sudah lewat 1 jam.', 20000, 60);
+}
+function knockOut(title, text, loss, mins) {
+  addMoney(-loss); addRep(-2); S.fear = 0; S.sleeping = false; S.ghost = null;
+  S.energy = Math.max(S.energy, 30);
+  advance(mins);
+  log(title + ' — rugi ' + fmt(loss));
+  openPanel(title, `<p>${text}</p><p class="hint">Rugi ${fmt(loss)}, reputasi turun.</p>`, [{ label: 'Bangun...', run() {} }]);
+}
+
+/* ---------- Panel (dialog & menu) ---------- */
+function openPanel(title, html, btns, menu) {
+  for (const k in keys) keys[k] = false;
+  S.mode = 'panel'; S.menu = !!menu; S.btns = btns;
+  $('ptitle').textContent = title;
+  $('pbody').innerHTML = html;
+  const box = $('pbtns'); box.innerHTML = '';
+  btns.forEach((b, i) => {
+    const el = document.createElement('button');
+    el.className = 'btn'; el.textContent = (i + 1) + '. ' + b.label; el.disabled = !!b.disabled;
+    el.onclick = () => { el.blur(); choose(i); };
+    box.appendChild(el);
+  });
+  $('overlay').classList.add('show');
+}
+function closePanel() { S.mode = 'play'; S.menu = false; S.btns = []; $('overlay').classList.remove('show'); }
+function choose(i) {
+  const b = S.btns[i];
+  if (!b || b.disabled || S.mode !== 'panel') return;
+  closePanel();
+  b.run();
+}
+
+/* ---------- Laporan shift & juragan ---------- */
+function showReport(r) {
+  S.sleeping = false;
+  if (r.type === 'juragan') {
+    const target = 100000 + S.day * 20000, rev = S.dayRev, met = rev >= target;
+    const lines = [`Omset hari ke-${S.day}: <b>${fmt(rev)}</b>`, `Setoran untuk Haji Sulaiman: <b>${fmt(target)}</b>`];
+    if (met) { addMoney(40000); addRep(5); lines.push('Haji Sulaiman senang, bonus <b>Rp40.000</b>. Bagus, Cak!'); }
+    else { addMoney(-15000); addRep(-4); lines.push('Setoran kurang. Gaji dipotong Rp15.000 dan kamu ditegur.'); }
+    if (S.piutang.length) {
+      let paid = 0, lost = 0;
+      for (const p of S.piutang) { if (rnd() < 0.5) { addMoney(p.amount); paid += p.amount; } else lost += p.amount; }
+      lines.push(`Utang warga ditagih: lunas ${fmt(paid)}, macet ${fmt(lost)}.`);
+      S.piutang = [];
+    }
+    const s = S.sh;
+    lines.push(`Shift malam: ${s.served} pelanggan dilayani, ${s.ok} kejadian ditangani, ${s.fail} gagal.`);
+    addXp(15);
+    log(`Setoran hari ke-${S.day}: ${met ? 'tercapai' : 'kurang'}.`);
+    S.dayRev = 0; S.sh = { rev: 0, served: 0, ok: 0, fail: 0 }; S.day++;
+    openPanel('Pagi di warung — Hari ke-' + S.day, '<p>' + lines.join('</p><p>') + '</p>', [{ label: 'Mulai hari baru', run() {} }]);
+  } else {
+    const s = S.sh;
+    addXp(15);
+    log(r.name + ' selesai.');
+    openPanel('Laporan ' + r.name + ' selesai',
+      `<p>Omset: <b>${fmt(s.rev)}</b><br>Pelanggan dilayani: <b>${s.served}</b><br>Kejadian ditangani: <b>${s.ok}</b> · gagal: <b>${s.fail}</b></p>
+       <p class="hint">Bonus pengalaman +15. Jaga warung dengan baik!</p>`,
+      [{ label: 'Lanjut jaga', run() {} }]);
+    S.sh = { rev: 0, served: 0, ok: 0, fail: 0 };
+  }
+}
+
+/* ---------- Pelanggan ---------- */
+function queue() { return S.cust.filter(c => c.state !== 'leave'); }
+function makeOrder() {
+  const o = {}, n = Math.random() < 0.4 ? 1 : 2;
+  const pool = ['rokok', 'rokok', 'kopi', 'kopi', 'mie', 'mie', 'aqua', 'permen', 'lpg'];
+  for (let i = 0; i < n; i++) { const k = pick(pool); o[k] = (o[k] || 0) + (Math.random() < 0.7 ? 1 : 2); }
+  return o;
+}
+function spawnCustomer(arch) {
+  const c = {
+    id: ++uid, name: pick(NAMES), x: 12, y: 350 + rnd(-10, 10), state: 'walk',
+    shirt: pick(SHIRTS), skin: pick(SKINS), hat: Math.random() < 0.3,
+    order: null, arch: arch || null, handled: false, preman: arch === 'preman',
+    patience: arch ? 70 : 45, maxP: arch ? 70 : 45,
+  };
+  if (c.preman) { c.name = 'Bang Preman'; c.shirt = '#222'; c.hat = true; c.patience = c.maxP = 999; }
+  else c.order = makeOrder();
+  S.cust.push(c);
+  return c;
+}
+function leave(c, repD, msg) {
+  c.state = 'leave';
+  addRep(repD);
+  if (msg) log(msg);
+}
+function sellCust(c, disc = 0, debt = false, free = [], repD = 0) {
+  let total = 0, missing = false;
+  for (const [k, q] of Object.entries(c.order || {})) {
+    const have = Math.min(q, S.stock[k]);
+    S.stock[k] -= have;
+    if (have < q) missing = true;
+    if (!free.includes(k)) total += have * ITEMS[k].sell;
+  }
+  total = Math.round(total * (1 - disc) / 100) * 100;
+  if (debt) { S.piutang.push({ name: c.name, amount: total }); log(c.name + ' ngutang ' + fmt(total) + ' (dicatat).'); }
+  else { addMoney(total); S.dayRev += total; S.sh.rev += total; log(c.name + ' bayar ' + fmt(total) + '.'); }
+  S.sh.served++;
+  c.state = 'leave';
+  if (missing) { addRep(-1); log('Sebagian barang habis, pelanggan kecewa.'); }
+  else { addRep(1); addXp(10); }
+  addRep(repD);
+}
+function openReseh(c) {
+  c.handled = true;
+  const a = ARCH[c.arch];
+  openPanel(c.name + ' — ' + a.title,
+    `<p>"${a.text}"</p><p class="hint">Keputusanmu menentukan nasib warung.</p>`,
+    a.opts.map(o => ({ label: o.label, run: () => o.run(c) })));
+}
+function rollArch() { return pick(ARCH_POOL); }
+function serve() {
+  if (S.sleeping) return;
+  const f = queue()[0];
+  if (!f || f.state !== 'queue') { log('Belum ada pelanggan di depan kasir.'); return; }
+  if (Math.hypot(S.px - f.x, S.py - f.y) > 150) { log('Dekati kasir dulu.'); return; }
+  if (S.blackout > 0 && !S.upg.senter) { log('Gelap! Tanpa senter kamu tidak bisa melayani.'); return; }
+  if (f.arch) { if (!f.handled) openReseh(f); return; }
+  sellCust(f);
+}
+function updateCustomers(dt) {
+  const q = queue();
+  q.forEach((c, i) => {
+    const s = SLOTS[Math.min(i, SLOTS.length - 1)];
+    const dx = s[0] - c.x, dy = s[1] - c.y, d = Math.hypot(dx, dy);
+    if (d > 2) { const st = Math.min(d, 95 * dt); c.x += dx / d * st; c.y += dy / d * st; }
+    else if (c.state === 'walk') c.state = 'queue';
+  });
+  for (const c of S.cust) if (c.state === 'leave') c.x -= 110 * dt;
+  for (const c of q) {
+    if (c.state === 'queue' && !c.preman) {
+      c.patience -= dt * (S.sleeping ? 1.5 : 1);
+      if (c.patience <= 0) leave(c, -2, c.name + ' kesal nunggu lama lalu pergi.');
+    }
+  }
+  S.cust = S.cust.filter(c => !(c.state === 'leave' && c.x < -40));
+  const f = queue()[0];
+  if (f && f.state === 'queue' && f.arch && !f.handled) openReseh(f);
+}
+
+/* ---------- Maling gas ---------- */
+function spawnThief() { S.thief = { x: 968, y: 425, st: 'in', tm: 0, stolen: false }; log('Ada bayangan di pintu belakang... maling gas!'); }
+function updateThief(dt) {
+  const t = S.thief; if (!t) return;
+  const move = (tx, ty, sp) => {
+    const dx = tx - t.x, dy = ty - t.y, d = Math.hypot(dx, dy);
+    if (d > 2) { const st = Math.min(sp * dt, d); t.x += dx / d * st; t.y += dy / d * st; return false; }
+    return true;
+  };
+  if (t.st === 'in') {
+    if (move(860, 425, 110)) {
+      t.st = 'steal'; t.tm = 0;
+      if (S.upg.gembok) { t.st = 'flee'; log('Gembok rantai menghalangi maling. Dia kabur!'); }
+    }
+  } else if (t.st === 'steal') {
+    t.tm += dt;
+    if (t.tm >= 2.2) { t.stolen = true; t.st = 'flee'; log('Maling sudah mengangkat tabung gas! Kejar!'); }
+  } else if (t.st === 'flee') {
+    if (move(1000, 425, 150) || t.x >= 955) {
+      if (t.stolen) { S.stock.lpg = Math.max(0, S.stock.lpg - 1); addRep(-1); incident(false, 'Satu tabung LPG 3kg hilang dibawa maling!'); }
+      else log('Maling kabur tanpa hasil.');
+      S.thief = null;
+    }
+  }
+}
+function catchThief() {
+  const t = S.thief; if (!t) return;
+  const r = 70 + (S.upg.pentungan ? 25 : 0);
+  if (Math.hypot(S.px - t.x, S.py - t.y) <= r) {
+    S.thief = null; addMoney(15000); addRep(2);
+    incident(true, 'Maling gas tertangkap! Pak RT kasih imbalan Rp15.000.');
+  } else log('Maling masih jauh, dekati dia!');
+}
+
+/* ---------- Hantu ---------- */
+function spawnGhost() {
+  let x, y, tries = 0;
+  do { x = rnd(60, 900); y = rnd(130, 500); tries++; } while (Math.hypot(x - S.px, y - S.py) < 300 && tries < 30);
+  const kind = pick(['Kuntilanak', 'Pocong', 'Genderuwo']);
+  S.ghost = { x, y, kind, spd: kind === 'Pocong' ? 55 : 38, t: 0, touched: false };
+  log('Hawa dingin... terdengar tangisan dari sudut gelap!');
+}
+function updateGhost(dt) {
+  const g = S.ghost; if (!g) return;
+  g.t += dt;
+  const dx = S.px - g.x, dy = S.py - g.y, d = Math.hypot(dx, dy) || 1;
+  if (!g.touched) { g.x += dx / d * g.spd * dt; g.y += dy / d * g.spd * dt; }
+  if (d < 55 && !g.touched) { g.touched = true; openGhost(g); return; }
+  if (g.t > 32) { S.ghost = null; log('Hantu itu menghilang ke dalam kegelapan.'); }
+}
+function banish(msg) { S.ghost = null; addXp(25); addRep(1); S.fear = Math.max(0, S.fear - 10); log(msg); }
+function openGhost(g) {
+  const hasK = S.kemenyan > 0;
+  openPanel(g.kind + ' muncul!',
+    `<p>Sosok ${g.kind.toLowerCase()} itu berdiri dekat kasir. Bulu kudukmu merinding.</p><p class="hint">Takut: ${Math.round(S.fear)}/100</p>`,
+    [
+      { label: 'Baca doa & Ayat Kursi (−8 energi)', run: () => {
+          S.energy -= 8;
+          if (rnd() < 0.7) banish('Doa kamu manjur, hantu itu lenyap!');
+          else { S.ghost = null; fear(25, 'Doanya kebolak-balik... kamu makin takut!'); }
+      }},
+      { label: 'Bakar kemenyan (sisa ' + S.kemenyan + ')', disabled: !hasK, run: () => {
+          S.kemenyan--;
+          if (rnd() < 0.95) banish('Asap kemenyan bikin hantu itu kabur!');
+          else { S.ghost = null; fear(15, 'Asapnya malah ditiup angin ke mukamu!'); }
+      }},
+      { label: 'Tutup mata & lari ke kasir', run: () => {
+          if (rnd() < 0.3) banish('Kamu lari ke kasir dan hantu itu hilang.');
+          else { S.ghost = null; addMoney(-5000); fear(35, 'Kamu tersandung, laci uang jatuh. Rp5.000 hilang!'); }
+      }},
+      { label: 'Nyanyi dangdut keras-keras', run: () => {
+          if (rnd() < 0.5) banish('Suara dangdutmu bikin hantu itu kabur!');
+          else { S.ghost = null; fear(15, 'Hantu itu ikut joget... dan kamu makin ketakutan.'); }
+      }},
+    ]);
+}
+
+/* ---------- Belanja & upgrade ---------- */
+function openShop() {
+  const btns = ITEM_KEYS.map(k => {
+    const it = ITEMS[k], cost = it.cost * it.batch;
+    return {
+      label: `Beli ${it.batch} ${it.name} — ${fmt(cost)} (stok ${S.stock[k]}/${S.cap})`,
+      disabled: S.stock[k] + it.batch > S.cap || S.money < cost,
+      run: () => { addMoney(-cost); S.stock[k] += it.batch; log('Belanja ' + it.batch + ' ' + it.name + '.'); openShop(); },
+    };
+  });
+  btns.push({ label: 'Tutup', run() {} });
+  openPanel('Belanja di Agen', `<p class="hint">Uang kamu: ${fmt(S.money)}. Harga beli di bawah harga jual.</p>`, btns, true);
+}
+function openUpgrade() {
+  const btns = Object.keys(UPG).map(k => {
+    const u = UPG[k], owned = !!S.upg[k];
+    let label = `${u.name} — ${fmt(u.cost)} · ${u.desc}`;
+    if (u.repeat) label = `${u.name} — ${fmt(u.cost)} · ${u.desc} (sisa ${S.kemenyan})`;
+    else if (owned) label = `${u.name} — sudah dimiliki`;
+    return {
+      label, disabled: (!u.repeat && owned) || S.money < u.cost,
+      run: () => {
+        addMoney(-u.cost);
+        if (u.repeat) S.kemenyan += 5; else S.upg[k] = true;
+        if (k === 'kulkas') S.cap = 60;
+        log('Beli upgrade: ' + u.name + '.');
+        openUpgrade();
+      },
+    };
+  });
+  btns.push({ label: 'Tutup', run() {} });
+  openPanel('Upgrade Warung', `<p class="hint">Uang kamu: ${fmt(S.money)}</p>`, btns, true);
+}
+
+/* ---------- Tidur di bale ---------- */
+function toggleSleep() {
+  if (S.sleeping) { S.sleeping = false; log('Kamu bangun dari bale.'); return; }
+  if (Math.hypot(S.px - 130, S.py - 460) > 90) { log('Pergi ke bale dulu buat tidur.'); return; }
+  if (S.energy >= S.maxEnergy - 5) { log('Kamu belum terlalu capek.'); return; }
+  S.sleeping = true; S.px = 130; S.py = 462; S.jonoT = 10;
+  log('Kamu rebahan di bale. Jono (partner) jaga sebentar...');
+}
+
+/* ---------- Update ---------- */
+function movePlayer(dt) {
+  let dx = 0, dy = 0;
+  if (keys.l) dx--; if (keys.r) dx++; if (keys.u) dy--; if (keys.d) dy++;
+  if (dx && dy) { dx *= 0.707; dy *= 0.707; }
+  const sp = 170 * dt;
+  const nx = S.px + dx * sp, ny = S.py + dy * sp;
+  if (free(nx, S.py)) S.px = nx;
+  if (free(S.px, ny)) S.py = ny;
+}
+function free(x, y) {
+  if (x < 22 || x > 938 || y < 112 || y > 528) return false;
+  for (const r of OBST) if (x > r[0] - 14 && x < r[0] + r[2] + 14 && y > r[1] - 14 && y < r[1] + r[3] + 14) return false;
+  return true;
+}
+
+function update(dt) {
+  T += dt;
+  advance(dt * RATE * (S.sleeping ? 4 : 1));
+  if (!S.sleeping) movePlayer(dt);
+
+  if (S.sleeping) {
+    S.energy = Math.min(S.maxEnergy, S.energy + 10 * dt);
+    S.jonoT -= dt;
+    if (S.jonoT <= 0) {
+      S.jonoT = 10;
+      if (rnd() < 0.2) {
+        const k = pick(ITEM_KEYS.filter(k => S.stock[k] > 0));
+        if (k) { S.stock[k]--; log('Jono ketiduran juga. 1 ' + ITEMS[k].name + ' hilang.'); }
+      }
+    }
+    if (S.energy >= S.maxEnergy) { S.sleeping = false; log('Kamu bangun, badan terasa segar.'); }
+  } else {
+    S.energy -= 0.35 * dt;
+    if (S.energy <= 0) { knockOut('Ambruk kecapekan', 'Badanmu tak kuat lagi, kamu ambruk di kasir.', 15000, 60); return; }
+  }
+  if (!S.ghost) S.fear = Math.max(0, S.fear - 1.2 * dt);
+
+  if (S.blackout > 0) { S.blackout -= dt; if (S.blackout <= 0) log('Listrik nyala lagi.'); }
+  if (S.rain) { S.rainT -= dt; if (S.rainT <= 0) { S.rain = false; S.rainT = rnd(60, 90); log('Hujan mereda.'); } }
+  else { S.rainT -= dt; if (S.rainT <= 0) { if (rnd() < 0.35) { S.rain = true; S.rainT = rnd(40, 70); log('Hujan turun deras, pembeli jadi sepi.'); } else S.rainT = rnd(30, 60); } }
+
+  S.spawnT -= dt;
+  if (S.spawnT <= 0) {
+    if (queue().length < 5) spawnCustomer(Math.random() < 0.3 ? rollArch() : null);
+    S.spawnT = (isNight() ? rnd(14, 24) : rnd(8, 14)) * (S.rain ? 1.5 : 1);
+  }
+  S.thiefT -= dt;
+  if (S.thiefT <= 0) {
+    if (!S.thief) spawnThief();
+    S.thiefT = isNight() ? rnd(35, 60) : rnd(60, 100);
+  }
+  S.panT -= dt;
+  if (S.panT <= 0) {
+    if (queue().length < 5) { spawnCustomer('preman'); log('Preman datang minta uang keamanan.'); }
+    S.panT = rnd(120, 180);
+  }
+  if (isNight()) {
+    S.ghostT -= dt;
+    if (S.ghostT <= 0) { if (!S.ghost) spawnGhost(); S.ghostT = rnd(40, 70); }
+    S.blackT -= dt;
+    if (S.blackT <= 0) {
+      if (!S.blackout && rnd() < 0.6) { S.blackout = rnd(12, 20); log('Listrik padam mendadak!'); }
+      S.blackT = rnd(80, 140);
+    }
+  }
+  S.flavT -= dt;
+  if (S.flavT <= 0) { log(pick(FLAVOR)); S.flavT = rnd(25, 45); }
+
+  updateCustomers(dt);
+  updateThief(dt);
+  updateGhost(dt);
+}
+
+/* ---------- Render ---------- */
+function rr(x, y, w, h, r, fill) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+}
+function glow(x, y, r, rgb, a) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(${rgb},${a})`); g.addColorStop(1, `rgba(${rgb},0)`);
+  ctx.fillStyle = g; ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+}
+function drawRoom() {
+  // dinding & lantai
+  ctx.fillStyle = '#5b3a22'; ctx.fillRect(0, 0, W, 110);
+  for (let x = 0; x < W; x += 60) { ctx.fillStyle = 'rgba(0,0,0,.07)'; ctx.fillRect(x, 0, 30, 110); }
+  ctx.fillStyle = '#a7784a'; ctx.fillRect(0, 110, W, H - 110);
+  ctx.fillStyle = 'rgba(70,40,15,.12)';
+  for (let y = 110; y < H; y += 30) for (let x = (y / 30 % 2) * 30; x < W; x += 60) ctx.fillRect(x, y, 58, 28);
+
+  // papan nama
+  rr(330, 10, 300, 52, 8, '#c0392b');
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd166'; ctx.font = 'bold 20px Georgia, serif'; ctx.fillText('WARUNG MADURA BAROKAH', 480, 36);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('BUKA 24 JAM • TIDAK LIBUR', 480, 54);
+
+  // rak (kiri atas) — tinggi tumpukan = stok
+  rr(30, 30, 300, 120, 6, '#7a4b25');
+  ctx.fillStyle = '#5a3418'; for (const y of [62, 96, 130]) ctx.fillRect(34, y, 292, 5);
+  ITEM_KEYS.forEach((k, i) => {
+    const n = Math.min(S.stock[k], 8);
+    for (let j = 0; j < n; j++) { ctx.fillStyle = ITEMS[k].color; ctx.fillRect(44 + i * 56, 126 - j * 12, 44, 10); }
+  });
+
+  // kulkas (kanan atas)
+  rr(790, 30, 110, 160, 8, '#e9f2f6');
+  ctx.fillStyle = '#9fb8c6'; ctx.fillRect(795, 36, 100, 4);
+  for (let i = 0; i < 4; i++) rr(805 + i * 23, 70, 16, 44, 4, '#4aa3df');
+  ctx.fillStyle = '#2f6f9f'; ctx.font = 'bold 11px sans-serif'; ctx.fillText('ES DINGIN', 845, 150);
+  if (S.upg.kulkas) { ctx.fillStyle = '#ffd166'; ctx.fillText('KAPASITAS+', 845, 170); }
+
+  // meja kasir
+  rr(340, 165, 300, 60, 4, '#6b3f1f');
+  ctx.fillStyle = '#b97a3c'; ctx.fillRect(340, 165, 300, 10);
+  rr(430, 150, 50, 16, 3, '#999'); ctx.fillStyle = '#222'; ctx.font = '9px sans-serif'; ctx.fillText('KASIR', 455, 162);
+
+  // tabung gas (kanan bawah)
+  rr(790, 440, 140, 90, 4, '#444');
+  const cyl = Math.min(S.stock.lpg, 6);
+  for (let i = 0; i < cyl; i++) { rr(800 + i * 21, 466, 16, 58, 6, '#2e8b57'); ctx.fillStyle = '#ddd'; ctx.fillRect(801 + i * 21, 462, 14, 5); }
+  if (S.stock.lpg === 0) { ctx.fillStyle = '#ff8a80'; ctx.font = '11px sans-serif'; ctx.fillText('TABUNG HABIS', 860, 490); }
+  if (S.upg.gembok) { ctx.fillStyle = '#ffd166'; ctx.font = '10px sans-serif'; ctx.fillText('dirantai', 860, 440); }
+
+  // bale (tempat tidur)
+  rr(60, 440, 140, 40, 6, '#c7a86b');
+  ctx.fillStyle = '#8a6a3b'; ctx.fillRect(66, 480, 8, 14); ctx.fillRect(186, 480, 8, 14);
+  ctx.fillStyle = '#333'; ctx.font = '10px sans-serif'; ctx.fillText('Bale (Z)', 130, 500);
+
+  // pintu depan (kiri) & belakang (kanan)
+  ctx.fillStyle = '#3b2417'; ctx.fillRect(0, 300, 18, 120);
+  ctx.fillStyle = '#2a1b10'; ctx.fillRect(942, 380, 18, 90);
+  ctx.fillStyle = '#c7a86b'; ctx.font = '9px sans-serif'; ctx.fillText('belakang', 938, 372);
+}
+function person(x, y, o) {
+  ctx.fillStyle = o.legs; ctx.fillRect(x - 8, y + 18, 6, 12); ctx.fillRect(x + 2, y + 18, 6, 12);
+  rr(x - 11, y - 2, 22, 22, 4, o.shirt);
+  ctx.fillStyle = o.skin; ctx.beginPath(); ctx.arc(x, y - 10, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1b1b1b'; ctx.fillRect(x - 9, y - 16, 18, 5);
+  ctx.fillStyle = '#111'; ctx.fillRect(x - 4, y - 10, 2, 2); ctx.fillRect(x + 2, y - 10, 2, 2);
+  if (o.hat) { ctx.fillStyle = '#111'; ctx.beginPath(); ctx.ellipse(x, y - 17, 12, 4, 0, 0, Math.PI * 2); ctx.fill(); ctx.fillRect(x - 7, y - 25, 14, 9); }
+}
+function drawPlayer() {
+  if (S.sleeping) {
+    rr(96, 446, 80, 16, 6, '#efe6c8');
+    ctx.fillStyle = '#b5773f'; ctx.beginPath(); ctx.arc(90, 454, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#7b2d26'; ctx.fillRect(170, 446, 10, 16);
+    ctx.fillStyle = '#ffd166'; ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('z z Z', 130, 430 - Math.sin(T * 3) * 3);
+    return;
+  }
+  person(S.px, S.py, { shirt: '#efe6c8', skin: '#b5773f', hat: true, legs: '#7b2d26' });
+  ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('Kamu', S.px, S.py - 30);
+}
+function drawCustomer(c) {
+  person(c.x, c.y, { shirt: c.shirt, skin: c.skin, hat: c.hat || c.preman, legs: '#2d2d4a' });
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif'; ctx.fillText(c.name, c.x, c.y - 36);
+  if (c.state === 'queue' && !c.preman && c.order) {
+    const txt = Object.entries(c.order).map(([k, q]) => SHORT[k] + ' x' + q).join(', ');
+    ctx.font = '10px sans-serif';
+    const w = ctx.measureText(txt).width + 12;
+    rr(c.x - w / 2, c.y - 64, w, 16, 6, '#fff8e1');
+    ctx.fillStyle = '#222'; ctx.fillText(txt, c.x, c.y - 52);
+    ctx.fillStyle = '#333'; ctx.fillRect(c.x - 14, c.y + 33, 28, 4);
+    ctx.fillStyle = c.patience > 15 ? '#4caf50' : '#e53935';
+    ctx.fillRect(c.x - 14, c.y + 33, 28 * clamp(c.patience / c.maxP, 0, 1), 4);
+  }
+  if (c.arch && !c.handled && c.state === 'queue') { ctx.fillStyle = '#ffd166'; ctx.font = 'bold 16px sans-serif'; ctx.fillText('!', c.x + 18, c.y - 30); }
+}
+function drawThief(t) {
+  person(t.x, t.y, { shirt: '#111', skin: '#8d5524', hat: false, legs: '#000' });
+  ctx.fillStyle = '#7a1f1f'; ctx.fillRect(t.x - 9, t.y - 12, 18, 6);
+  if (t.stolen) rr(t.x + 8, t.y - 4, 16, 36, 6, '#2e8b57');
+  ctx.textAlign = 'center'; ctx.fillStyle = '#ff5252'; ctx.font = 'bold 10px sans-serif';
+  ctx.fillText('MALING!', t.x, t.y - 30);
+}
+function drawGhost(g) {
+  const x = g.x, y = g.y;
+  ctx.save();
+  ctx.globalAlpha = 0.85 + Math.sin(T * 8) * 0.08;
+  if (g.kind === 'Pocong') {
+    rr(x - 14, y - 26, 28, 50, 12, '#f3f3f3');
+    ctx.fillStyle = '#000'; ctx.fillRect(x - 7, y - 12, 4, 3); ctx.fillRect(x + 3, y - 12, 4, 3);
+  } else if (g.kind === 'Genderuwo') {
+    rr(x - 20, y - 30, 40, 60, 8, '#4a2c1a');
+    ctx.fillStyle = '#ff3d3d'; ctx.fillRect(x - 9, y - 12, 5, 4); ctx.fillRect(x + 4, y - 12, 5, 4);
+  } else {
+    ctx.fillStyle = '#eaf6ff';
+    ctx.beginPath(); ctx.moveTo(x - 14, y - 10); ctx.lineTo(x + 14, y - 10); ctx.lineTo(x + 10, y + 30); ctx.lineTo(x - 10, y + 30); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y - 16, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#111'; ctx.fillRect(x - 12, y - 24, 24, 8); ctx.fillRect(x - 12, y - 16, 5, 22); ctx.fillRect(x + 7, y - 16, 5, 22);
+    ctx.fillStyle = '#ff3d3d'; ctx.fillRect(x - 5, y - 16, 3, 3); ctx.fillRect(x + 2, y - 16, 3, 3);
+  }
+  ctx.restore();
+  ctx.textAlign = 'center'; ctx.fillStyle = '#ffd6d6'; ctx.font = '10px sans-serif'; ctx.fillText(g.kind, x, y - 36);
+}
+function render() {
+  ctx.clearRect(0, 0, W, H);
+  drawRoom();
+  if (S.thief) drawThief(S.thief);
+  for (const c of [...S.cust].sort((a, b) => a.y - b.y)) drawCustomer(c);
+  if (S.ghost) drawGhost(S.ghost);
+  drawPlayer();
+
+  const dk = Math.max(darkness(), S.blackout > 0 ? 0.94 : 0);
+  if (dk > 0) {
+    ctx.fillStyle = `rgba(4,6,22,${dk})`; ctx.fillRect(0, 0, W, H);
+    if (S.blackout <= 0) for (const [x, y] of LAMPS) glow(x, y, 170, '255,214,140', 0.55);
+    if (S.upg.senter) glow(S.px, S.py - 10, 130, '200,230,255', 0.5);
+    if (S.blackout > 0) {
+      ctx.fillStyle = '#ff8a80'; ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('LISTRIK PADAM', W / 2, 200);
+    }
+  }
+  if (S.rain) {
+    ctx.strokeStyle = 'rgba(180,200,255,0.35)'; ctx.beginPath();
+    for (let i = 0; i < 60; i++) {
+      const x = (i * 73 + T * 400) % W, y = (i * 37 + T * 700) % H;
+      ctx.moveTo(x, y); ctx.lineTo(x - 6, y + 14);
+    }
+    ctx.stroke();
+  }
+  if (S.mode === 'play' && S.ghost && S.ghost.kind && isNight()) {
+    // kilatan merah tipis saat hantu dekat
+    const d = Math.hypot(S.px - S.ghost.x, S.py - S.ghost.y);
+    if (d < 160) { ctx.fillStyle = `rgba(255,0,0,${(160 - d) / 800})`; ctx.fillRect(0, 0, W, H); }
+  }
+}
+
+/* ---------- HUD ---------- */
+function updateHUD() {
+  $('clock').textContent = clockStr();
+  $('shift').textContent = shiftName();
+  $('day').textContent = S.day;
+  $('money').textContent = fmt(S.money);
+  const stars = Math.round(S.rep / 20);
+  $('rep').textContent = '★'.repeat(stars) + '☆'.repeat(5 - stars) + ' ' + Math.round(S.rep);
+  $('enBar').style.width = (S.energy / S.maxEnergy * 100) + '%';
+  $('fearBar').style.width = S.fear + '%';
+  $('lvl').textContent = S.level;
+  $('xp').textContent = `XP ${S.xp}/${S.level * 100}`;
+  $('status').textContent = [isNight() ? 'Malam' : 'Siang', S.rain ? 'Hujan' : '', S.blackout > 0 ? 'Listrik padam' : '', S.sleeping ? 'Tidur di bale' : ''].filter(Boolean).join(' · ');
+  $('stock').innerHTML = ITEM_KEYS.map(k => `<div class="row"><span>${ITEMS[k].name}</span><b>${S.stock[k]}/${S.cap}</b><span class="hint">${fmt(ITEMS[k].sell)}</span></div>`).join('');
+  if (S.logDirty) { $('log').innerHTML = S.logs.slice(0, 8).map(l => `<div>${l}</div>`).join(''); S.logDirty = false; }
+}
+
+/* ---------- Input ---------- */
+const MOVE = { ArrowLeft: 'l', a: 'l', A: 'l', ArrowRight: 'r', d: 'r', D: 'r', ArrowUp: 'u', w: 'u', W: 'u', ArrowDown: 'd', s: 'd', S: 'd' };
+window.addEventListener('keydown', e => {
+  if (MOVE[e.key]) { keys[MOVE[e.key]] = true; e.preventDefault(); return; }
+  if (S.mode === 'panel') {
+    if (/^[1-9]$/.test(e.key)) choose(+e.key - 1);
+    else if (e.key === 'Escape' && S.menu) closePanel();
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (e.key === ' ') { e.preventDefault(); serve(); }
+  else if (k === 'e') catchThief();
+  else if (k === 'z') toggleSleep();
+  else if (k === 'b') openShop();
+  else if (k === 'u') openUpgrade();
+});
+window.addEventListener('keyup', e => { if (MOVE[e.key]) keys[MOVE[e.key]] = false; });
+
+/* ---------- Loop ---------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (S.mode === 'play' && S.reports.length) showReport(S.reports.shift());
+  if (S.mode === 'play') update(dt);
+  render();
+  hudT += dt;
+  if (hudT > 0.1) { hudT = 0; updateHUD(); }
+  requestAnimationFrame(frame);
+}
+
+openPanel('Selamat datang, Cak!',
+  `<p>Kamu baru jaga <b>Warung Madura Barokah</b>, buka 24 jam tanpa libur. Tugasmu: layani pembeli, jaga stok, tangkap maling gas, dan tahan takut kalau hantu mampir.</p>
+   <p><b>Kontrol:</b> WASD/panah jalan · SPACE layani pembeli di depan kasir · E tangkap maling · Z tidur di bale · B belanja stok · U upgrade warung</p>
+   <p class="hint">Jam 14:00 dan 22:00 ada laporan pergantian shift. Jam 06:00 Haji Sulaiman datang menagih setoran harian.</p>`,
+  [{ label: 'Mulai jaga', run() {} }]);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
